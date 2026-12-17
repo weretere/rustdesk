@@ -294,6 +294,22 @@ class _RemotePageState extends State<RemotePage>
   bool get _windowsCanFocusRemoteInput =>
       _isSelectedTab && _blockableOverlayState.middleBlocked.isFalse;
 
+  // `vmware-grab-release`: the explicit Windows grab for a click in the remote image or the
+  // pointer entering it. With the window active it focuses the image, whose focus change
+  // grabs. If the image already has focus but a lone Ctrl+Alt released the keyboard, focus
+  // will not change again, so it grabs directly: the Rust side makes this session the owner
+  // through the same `Run` path, with its owner and debounce checks.
+  void _windowsGrabKeyboardFromPointer() {
+    if (_isWindowBlur || !_windowsCanFocusRemoteInput) return;
+    final released = _ffi.inputModel.keyboardReleasedByCtrlAlt;
+    _ffi.inputModel.keyboardReleasedByCtrlAlt = false;
+    if (!_rawKeyFocusNode.hasFocus) {
+      _rawKeyFocusNode.requestFocus();
+    } else if (released) {
+      _ffi.inputModel.enterOrLeave(true);
+    }
+  }
+
   bool get _isMacOSKeyboardContextActive {
     return stateGlobal.isFocused.value && !_isWindowBlur && _isSelectedTab;
   }
@@ -750,7 +766,12 @@ class _RemotePageState extends State<RemotePage>
                         });
                       }
                       if (imageFocused) {
-                        _ffi.inputModel.enterOrLeave(true);
+                        // After a lone Ctrl+Alt released the keyboard, window focus alone
+                        // (Alt+Tab back, the taskbar) leaves it with Windows. A click in the
+                        // image or the pointer re-entering it grabs again.
+                        if (!_ffi.inputModel.keyboardReleasedByCtrlAlt) {
+                          _ffi.inputModel.enterOrLeave(true);
+                        }
                       } else {
                         _ffi.inputModel.enterOrLeave(false);
                       }
@@ -869,11 +890,8 @@ class _RemotePageState extends State<RemotePage>
       // Blur unfocuses this node and nothing restores it, so the keyboard stayed
       // dead until a click. Focus only while the window is really active, or a
       // background window would grab system keys. onFocusChange does enterOrLeave.
-      if (!_isWindowBlur &&
-          _windowsCanFocusRemoteInput &&
-          !_rawKeyFocusNode.hasFocus) {
-        _rawKeyFocusNode.requestFocus();
-      }
+      // Re-entering also takes the keyboard back after a lone Ctrl+Alt released it.
+      _windowsGrabKeyboardFromPointer();
     } else {
       if (!_rawKeyFocusNode.hasFocus) {
         _rawKeyFocusNode.requestFocus();
@@ -949,6 +967,11 @@ class _RemotePageState extends State<RemotePage>
           stateGlobal.getInputSource(force: true);
           _syncMacOSKeyboardGrab(
               reassert: !isInputSourceFlutter, allowInactiveLifecycle: true);
+        } else if (isWindows &&
+            onEnter != null &&
+            _ffi.inputModel.keyboardReleasedByCtrlAlt) {
+          // A click in the remote image takes the keyboard back after a lone Ctrl+Alt.
+          _windowsGrabKeyboardFromPointer();
         } else if (!_rawKeyFocusNode.hasFocus) {
           _rawKeyFocusNode.requestFocus();
         }

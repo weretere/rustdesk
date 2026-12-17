@@ -81,6 +81,14 @@ lazy_static::lazy_static! {
 }
 
 pub mod shortcuts;
+#[cfg(any(test, all(feature = "flutter", target_os = "windows")))]
+mod vmware_grab;
+
+// `vmware-grab-release`: the lone Ctrl+Alt tap detector. Only the hook thread touches it.
+#[cfg(all(feature = "flutter", target_os = "windows"))]
+lazy_static::lazy_static! {
+    static ref CTRL_ALT_TAP: Mutex<vmware_grab::CtrlAltTap> = Mutex::new(Default::default());
+}
 
 pub mod client {
     use super::*;
@@ -329,6 +337,31 @@ pub mod client {
         if let Some(to_release) = release_after_unlock {
             release_remote_keys_for_events(keyboard_mode, to_release);
         }
+    }
+
+    /// `vmware-grab-release`: a lone Ctrl+Alt tap gives the keyboard back to Windows, as in
+    /// VMware. Runs in the hook thread right after the tap's last key-up was forwarded, so the
+    /// next hook event already passes to Windows. It takes the ordinary `Wait` path for the
+    /// owner, which releases the keys still held on the remote and clears the owner, then tells
+    /// the owner's page, so that a focus change alone does not grab again: a click in the
+    /// remote image or the pointer re-entering it does.
+    #[cfg(all(feature = "flutter", target_os = "windows"))]
+    pub(super) fn release_grab_for_ctrl_alt_tap() {
+        let option = crate::get_local_option(super::vmware_grab::OPTION_VMWARE_GRAB_RELEASE);
+        if !super::vmware_grab::option_enabled(&option) {
+            return;
+        }
+        let owner = GRAB_STATE.lock().unwrap().owner;
+        let Some(owner) = owner else {
+            return;
+        };
+        log::info!("[grab] Ctrl+Alt tap: releasing keyboard from 0x{:x}", owner);
+        change_grab_status(GrabState::Wait, &get_keyboard_mode(), owner);
+        flutter::push_session_event(
+            &SessionID::from_u128(owner),
+            "keyboard_grab_released",
+            vec![],
+        );
     }
 
     #[cfg(windows)]
@@ -689,6 +722,33 @@ fn should_block_relative_mouse_shortcut(key: Key, is_press: bool) -> bool {
     false
 }
 
+/// Feeds one hook event to the `vmware-grab-release` detector, before the event is handled.
+/// Returns true when it completes a lone Ctrl+Alt tap made while this client held the keyboard.
+/// Relative mouse mode keeps Ctrl+Alt for its own exit shortcut, so no tap arms while it is on.
+#[cfg(all(feature = "flutter", target_os = "windows"))]
+fn ctrl_alt_tap_completed(key: Key, scan_code: u32, is_press: bool) -> bool {
+    use vmware_grab::TapKey;
+    let tap_key = match key {
+        // The fake left Ctrl that Windows sends with AltGr on AltGr layouts: AltGr alone is not
+        // Ctrl+Alt.
+        Key::ControlLeft if scan_code == 0x021D => TapKey::OtherModifier,
+        Key::ControlLeft => TapKey::CtrlLeft,
+        Key::ControlRight => TapKey::CtrlRight,
+        Key::Alt => TapKey::AltLeft,
+        Key::AltGr => TapKey::AltRight,
+        Key::ShiftLeft | Key::ShiftRight | Key::MetaLeft | Key::MetaRight => {
+            TapKey::OtherModifier
+        }
+        _ => TapKey::Other,
+    };
+    let grabbed = KEYBOARD_HOOKED.load(Ordering::SeqCst)
+        && !RELATIVE_MOUSE_MODE_ACTIVE.load(Ordering::SeqCst);
+    CTRL_ALT_TAP
+        .lock()
+        .unwrap()
+        .on_key(tap_key, is_press, grabbed)
+}
+
 fn start_grab_loop() {
     #[cfg(windows)]
     client::set_unicode_input_enabled(
@@ -716,6 +776,9 @@ fn start_grab_loop() {
 
             let _scan_code = event.position_code;
             let _code = event.platform_code as KeyCode;
+
+            #[cfg(all(feature = "flutter", target_os = "windows"))]
+            let ctrl_alt_tap = ctrl_alt_tap_completed(key, _scan_code, is_press);
 
             #[cfg(feature = "flutter")]
             if should_block_relative_mouse_shortcut(key, is_press) {
@@ -760,6 +823,13 @@ fn start_grab_loop() {
                 if _code == rdev::kVK_Option {
                     IS_LEFT_OPTION_DOWN = is_press;
                 }
+            }
+
+            // After this key-up went to the remote: the macro's next keys, about 15 ms later,
+            // must already reach Windows.
+            #[cfg(all(feature = "flutter", target_os = "windows"))]
+            if ctrl_alt_tap {
+                client::release_grab_for_ctrl_alt_tap();
             }
 
             return res;

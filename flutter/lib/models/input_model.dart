@@ -490,6 +490,13 @@ class InputModel {
   // It should not block physical keyboard events.
   bool keyboardInputAllowed = true;
 
+  // `vmware-grab-release` (Windows, rdev input source): set when the grab loop gave the
+  // keyboard back to Windows on a lone Ctrl+Alt tap, as VMware does. While it is set, a focus
+  // change alone does not grab the keyboard again; the remote page clears it and grabs on a
+  // click in the remote image, or when the pointer re-enters the image while the window is
+  // active.
+  bool keyboardReleasedByCtrlAlt = false;
+
   bool get keyboardPerm => parent.target!.ffiModel.keyboard;
   String get id => parent.target?.id ?? '';
   String? get peerPlatform => parent.target?.ffiModel.pi.platform;

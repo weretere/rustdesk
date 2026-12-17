@@ -472,6 +472,10 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'exit_relative_mouse_mode') {
         // Handle exit shortcut from rdev grab loop (Ctrl+Alt on Win/Linux, Cmd+G on macOS)
         parent.target?.inputModel.exitRelativeMouseModeWithKeyRelease();
+      } else if (name == 'keyboard_grab_released') {
+        // `vmware-grab-release`: the rdev grab loop gave the keyboard back to Windows on a
+        // lone Ctrl+Alt tap. See [InputModel.keyboardReleasedByCtrlAlt].
+        parent.target?.inputModel.keyboardReleasedByCtrlAlt = true;
       } else if (name == kShortcutEventName) {
         final action = evt['action'];
         if (action is String) {
