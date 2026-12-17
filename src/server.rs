@@ -71,6 +71,7 @@ pub mod input_service {
 }
 
 mod connection;
+mod host_policy;
 mod login_failure_check;
 pub(crate) mod port_forward_mux;
 pub mod display_service;
@@ -91,6 +92,9 @@ pub struct ConnectionMeta {
     pub control_permissions: Option<ControlPermissions>,
     pub controlled_context: Option<ControlledContext>,
     pub is_kcp: bool,
+    // Accepted by the direct-IP listener, so the address is the TCP peer's own rather than one
+    // a rendezvous or relay server reported.
+    pub direct_tcp: bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

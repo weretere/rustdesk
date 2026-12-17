@@ -18,7 +18,8 @@ use crate::platform::WallPaperRemover;
 use crate::portable_service::client as portable_client;
 use crate::{
     client::{
-        new_voice_call_request, new_voice_call_response, start_audio_thread, MediaData, MediaSender,
+        new_voice_call_request, new_voice_call_response, start_audio_thread, start_audio_thread_on,
+        MediaData, MediaSender,
     },
     display_service, ipc, privacy_mode, video_service, VERSION,
 };
@@ -78,6 +79,7 @@ pub type Sender = mpsc::UnboundedSender<(Instant, Arc<Message>)>;
 #[cfg(target_os = "linux")]
 mod linux_terminal;
 mod trusted_devices;
+use super::host_policy::{self, VoiceCallRequestAction};
 
 const FAILURE_IDX_ID_WHITELIST: usize = 2;
 // How long a rejection counts, so also how long a blocked address stays blocked. Longer
@@ -457,6 +459,11 @@ pub struct Connection<'a> {
     from_switch: bool,
     voice_call_request_timestamp: Option<NonZeroI64>,
     voice_calling: bool,
+    // The current voice call was accepted under `voice-call-as-mic`: the peer's audio goes to
+    // the mic sink and the host keeps sending its own audio.
+    voice_call_as_mic: bool,
+    // The peer's address, only when it connected to the direct-IP listener.
+    direct_peer_ip: Option<IpAddr>,
     options_in_login: Option<OptionMessage>,
     #[cfg(not(any(target_os = "ios")))]
     pressed_modifiers: HashSet<rdev::Key>,
@@ -589,6 +596,7 @@ impl Connection<'_> {
             control_permissions,
             controlled_context,
             is_kcp,
+            direct_tcp,
         } = meta;
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
@@ -689,6 +697,8 @@ impl Connection<'_> {
             audio_sender: None,
             voice_call_request_timestamp: None,
             voice_calling: false,
+            voice_call_as_mic: false,
+            direct_peer_ip: direct_tcp.then(|| addr.ip()),
             options_in_login: None,
             #[cfg(not(any(target_os = "ios")))]
             pressed_modifiers: Default::default(),
@@ -2836,6 +2846,31 @@ impl Connection<'_> {
         false
     }
 
+    // `trusted-ip-no-password`: unset or empty keeps the stock password requirement.
+    fn is_trusted_ip_without_password(&self) -> bool {
+        let option = Config::get_option(host_policy::OPTION_TRUSTED_IP_NO_PASSWORD);
+        if option.trim().is_empty() {
+            return false;
+        }
+        let (_, invalid) = host_policy::parse_trusted_ips(&option);
+        if !invalid.is_empty() {
+            log::warn!(
+                "Ignoring invalid {} entries: {:?}",
+                host_policy::OPTION_TRUSTED_IP_NO_PASSWORD,
+                invalid
+            );
+        }
+        let allowed = host_policy::trusted_ip_allows(&option, self.direct_peer_ip);
+        if allowed {
+            log::info!(
+                "#{} Authorized without a password: {} is a trusted direct-IP peer",
+                self.inner.id(),
+                self.ip
+            );
+        }
+        allowed
+    }
+
     #[inline]
     pub fn is_permission_enabled_locally(enable_prefix_option: &str) -> bool {
         #[cfg(feature = "flutter")]
@@ -3208,6 +3243,12 @@ impl Connection<'_> {
                     return false;
                 }
                 self.try_start_cm(lr.my_id.clone(), lr.my_name.clone(), self.authorized);
+            } else if self.is_trusted_ip_without_password() {
+                // In place of a correct password; 2FA, if enabled, is still required.
+                if !self.send_logon_response_and_keep_alive().await {
+                    return false;
+                }
+                self.try_start_cm(lr.my_id, lr.my_name, self.authorized);
             } else if lr.password.is_empty() {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
@@ -4139,10 +4180,20 @@ impl Connection<'_> {
                         _ => {}
                     },
                     Some(misc::Union::AudioFormat(format)) => {
-                        if !self.disable_audio {
+                        // The peer muting the host's audio is about the other direction; it does
+                        // not mute the peer's voice when the call is the host's microphone.
+                        if self.voice_call_as_mic || !self.disable_audio {
                             // Drop the audio sender previously.
                             drop(std::mem::replace(&mut self.audio_sender, None));
-                            self.audio_sender = Some(start_audio_thread());
+                            self.audio_sender = Some(if self.voice_call_as_mic {
+                                let sink =
+                                    Config::get_option(host_policy::OPTION_VOICE_CALL_MIC_SINK);
+                                let sink = host_policy::mic_sink_name(&sink).to_owned();
+                                log::info!("Playing the voice call into the mic sink {}", sink);
+                                start_audio_thread_on(Some(sink))
+                            } else {
+                                start_audio_thread()
+                            });
                             self.audio_sender
                                 .as_ref()
                                 .map(|a| allow_err!(a.send(MediaData::AudioFormat(format))));
@@ -4240,7 +4291,7 @@ impl Connection<'_> {
                     _ => {}
                 },
                 Some(message::Union::AudioFrame(frame)) => {
-                    if !self.disable_audio {
+                    if self.voice_call_as_mic || !self.disable_audio {
                         if let Some(sender) = &self.audio_sender {
                             allow_err!(sender.send(MediaData::AudioFrame(Box::new(frame))));
                         } else {
@@ -4251,15 +4302,36 @@ impl Connection<'_> {
                     }
                 }
                 Some(message::Union::VoiceCallRequest(request)) => {
-                    if request.is_connect {
-                        self.voice_call_request_timestamp = Some(
-                            NonZeroI64::new(request.req_timestamp)
-                                .unwrap_or(NonZeroI64::new(get_time()).unwrap()),
-                        );
-                        // Notify the connection manager.
-                        self.send_to_cm(Data::VoiceCallIncoming);
+                    // The PulseAudio mic sink exists only on Linux.
+                    let as_mic_option = if cfg!(target_os = "linux") {
+                        Config::get_option(host_policy::OPTION_VOICE_CALL_AS_MIC)
                     } else {
-                        self.close_voice_call().await;
+                        String::new()
+                    };
+                    match host_policy::voice_call_request_action(
+                        &as_mic_option,
+                        self.authorized,
+                        self.is_remote(),
+                        request.is_connect,
+                    ) {
+                        VoiceCallRequestAction::Close => self.close_voice_call().await,
+                        action => {
+                            self.voice_call_request_timestamp = Some(
+                                NonZeroI64::new(request.req_timestamp)
+                                    .unwrap_or(NonZeroI64::new(get_time()).unwrap()),
+                            );
+                            if action == VoiceCallRequestAction::AcceptAsMic {
+                                log::info!(
+                                    "#{} Voice call accepted as the host microphone",
+                                    self.inner.id()
+                                );
+                                self.voice_call_as_mic = true;
+                                self.handle_voice_call(true).await;
+                            } else {
+                                // Notify the connection manager.
+                                self.send_to_cm(Data::VoiceCallIncoming);
+                            }
+                        }
                     }
                 }
                 Some(message::Union::VoiceCallResponse(_response)) => {
@@ -5053,10 +5125,14 @@ impl Connection<'_> {
         if let Some(ts) = self.voice_call_request_timestamp.take() {
             let msg = new_voice_call_response(ts.get(), accepted);
             if accepted {
-                crate::audio_service::set_voice_call_input_device(
-                    crate::get_default_sound_input(),
-                    false,
-                );
+                // As the host's microphone the call leaves the captured input alone, so the
+                // peer keeps hearing the host's audio rather than the host's own microphone.
+                if !self.voice_call_as_mic {
+                    crate::audio_service::set_voice_call_input_device(
+                        crate::get_default_sound_input(),
+                        false,
+                    );
+                }
                 self.send_to_cm(Data::StartVoiceCall);
             } else {
                 self.send_to_cm(Data::CloseVoiceCall("".to_owned()));
@@ -5078,7 +5154,12 @@ impl Connection<'_> {
     }
 
     pub async fn close_voice_call(&mut self) {
-        crate::audio_service::set_voice_call_input_device(None, true);
+        if self.voice_call_as_mic {
+            // The input was never switched. Stop playing the peer into the mic sink.
+            self.stop_voice_call_as_mic();
+        } else {
+            crate::audio_service::set_voice_call_input_device(None, true);
+        }
         // Notify the connection manager that the voice call has been closed.
         self.send_to_cm(Data::CloseVoiceCall("".to_owned()));
         self.voice_calling = false;
@@ -5089,6 +5170,18 @@ impl Connection<'_> {
                     .subscribe(super::audio_service::NAME, self.inner.clone(), false);
             }
         }
+    }
+
+    // Dropping the sender ends the playback thread, which closes its stream to the mic sink.
+    fn stop_voice_call_as_mic(&mut self) {
+        if self.voice_call_as_mic {
+            log::info!(
+                "#{} Voice call as the host microphone ended",
+                self.inner.id()
+            );
+        }
+        self.voice_call_as_mic = false;
+        self.audio_sender = None;
     }
 
     async fn update_options(&mut self, o: &OptionMessage) {
@@ -5558,6 +5651,9 @@ impl Connection<'_> {
         // We can add a (Vec<conn_id>, input device) to avoid this.
         // But it's not necessary now and we have to consider two audio services(client, server).
         crate::audio_service::set_voice_call_input_device(None, true);
+        if self.voice_call_as_mic {
+            self.stop_voice_call_as_mic();
+        }
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
         if lock
             && self.lock_after_session_end

@@ -2344,9 +2344,27 @@ impl AudioBuffer {
     }
 }
 
+/// Whether the PulseAudio server has a sink called `name`. When the server cannot be asked,
+/// opening the stream reports the problem instead.
+#[cfg(target_os = "linux")]
+fn pa_sink_exists(name: &str) -> bool {
+    use pulsectl::controllers::{DeviceControl, SinkController};
+    match SinkController::create() {
+        Ok(mut handler) => handler.get_device_by_name(name).is_ok(),
+        Err(_) => true,
+    }
+}
+
 impl AudioHandler {
     #[cfg(target_os = "linux")]
     fn start_audio(&mut self, format0: AudioFormat) -> ResultType<()> {
+        self.start_audio_on(format0, None)
+    }
+
+    /// Plays into the PulseAudio sink `device`, or into the default device when it is `None` or
+    /// that sink is missing or cannot be opened.
+    #[cfg(target_os = "linux")]
+    fn start_audio_on(&mut self, format0: AudioFormat, device: Option<&str>) -> ResultType<()> {
         use psimple::Simple;
         use pulse::sample::{Format, Spec};
         use pulse::stream::Direction;
@@ -2359,17 +2377,37 @@ impl AudioHandler {
         if !spec.is_valid() {
             bail!("Invalid audio format");
         }
-
-        self.simple = Some(Simple::new(
-            None,                   // Use the default server
-            &crate::get_app_name(), // Our application’s name
-            Direction::Playback,    // We want a playback stream
-            None,                   // Use the default device
-            "playback",             // Description of our stream
-            &spec,                  // Our sample format
-            None,                   // Use default channel map
-            None,                   // Use default buffering attributes
-        )?);
+        // PipeWire opens a stream for a missing sink without an error and plays it on the default
+        // device, so look the sink up first to say that this is happening.
+        let device = device.filter(|name| {
+            let found = pa_sink_exists(name);
+            if !found {
+                log::warn!("PulseAudio sink {name} not found; using the default device");
+            }
+            found
+        });
+        let open = |device: Option<&str>| {
+            Simple::new(
+                None,                   // Use the default server
+                &crate::get_app_name(), // Our application’s name
+                Direction::Playback,    // We want a playback stream
+                device,                 // None: the default device
+                "playback",             // Description of our stream
+                &spec,                  // Our sample format
+                None,                   // Use default channel map
+                None,                   // Use default buffering attributes
+            )
+        };
+        let simple = match device {
+            Some(name) => open(Some(name)).or_else(|err| {
+                log::warn!(
+                    "Cannot play into the PulseAudio sink {name}: {err}; using the default device"
+                );
+                open(None)
+            })?,
+            None => open(None)?,
+        };
+        self.simple = Some(simple);
         self.sample_rate = (format0.sample_rate, format0.sample_rate);
         Ok(())
     }
@@ -2432,6 +2470,12 @@ impl AudioHandler {
     /// Handle audio format and create an audio decoder.
     pub fn handle_format(&mut self, f: AudioFormat) {
         self.handle_format_with_start(f, Self::start_audio);
+    }
+
+    /// [`Self::handle_format`], playing into the PulseAudio sink `device` when one is given.
+    #[cfg(target_os = "linux")]
+    pub fn handle_format_on(&mut self, f: AudioFormat, device: Option<&str>) {
+        self.handle_format_with_start(f, |handler, f| handler.start_audio_on(f, device));
     }
 
     fn handle_format_with_start(
@@ -4148,6 +4192,12 @@ pub fn start_video_thread<F, T>(
 /// Start an audio thread
 /// Return a audio [`MediaSender`]
 pub fn start_audio_thread() -> MediaSender {
+    start_audio_thread_on(None)
+}
+
+/// [`start_audio_thread`], playing into the PulseAudio sink `device` on Linux when one is given.
+/// Elsewhere `device` is ignored and the default device plays.
+pub fn start_audio_thread_on(#[allow(unused_variables)] device: Option<String>) -> MediaSender {
     let (audio_sender, audio_receiver) = mpsc::channel::<MediaData>();
     std::thread::spawn(move || {
         let mut audio_handler = AudioHandler::default();
@@ -4163,6 +4213,9 @@ pub fn start_audio_thread() -> MediaSender {
                     }
                     MediaData::AudioFormat(f) => {
                         log::debug!("recved audio format, sample rate={}", f.sample_rate);
+                        #[cfg(target_os = "linux")]
+                        audio_handler.handle_format_on(f, device.as_deref());
+                        #[cfg(not(target_os = "linux"))]
                         audio_handler.handle_format(f);
                     }
                     _ => {}

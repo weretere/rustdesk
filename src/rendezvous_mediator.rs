@@ -1462,7 +1462,11 @@ async fn direct_server(server: ServerPtr) {
                             hbb_common::Stream::from(stream, local_addr),
                             addr,
                             false,
-                            ConnectionMeta::default(), // Direct connections don't have server-side user context.
+                            // Direct connections don't have server-side user context.
+                            ConnectionMeta {
+                                direct_tcp: true,
+                                ..Default::default()
+                            },
                         )
                         .await
                     );
