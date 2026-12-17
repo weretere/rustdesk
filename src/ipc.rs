@@ -1024,6 +1024,13 @@ async fn handle(data: Data, stream: &mut Connection) {
                     value = if crate::hbbs_http::sync::is_pro() || crate::common::is_custom_client()
                     {
                         Some(hbb_common::password_security::hide_cm().to_string())
+                    } else if Config::get_option(
+                        crate::server::host_policy::OPTION_HIDE_CM_WINDOW,
+                    ) == "Y"
+                    {
+                        // Rick's own hosts: no connection manager window pops up on the host's
+                        // screen. The cm process still runs and handles the session hidden.
+                        Some("true".to_owned())
                     } else {
                         None
                     };

@@ -71,7 +71,7 @@ pub mod input_service {
 }
 
 mod connection;
-mod host_policy;
+pub(crate) mod host_policy;
 mod login_failure_check;
 pub(crate) mod port_forward_mux;
 pub mod display_service;

@@ -17,6 +17,8 @@ pub const OPTION_VOICE_CALL_AS_MIC: &str = "voice-call-as-mic";
 pub const OPTION_VOICE_CALL_MIC_SINK: &str = "voice-call-mic-sink";
 pub const DEFAULT_VOICE_CALL_MIC_SINK: &str = "rustdesk_mic_sink";
 pub const OPTION_TRUSTED_IP_NO_PASSWORD: &str = "trusted-ip-no-password";
+/// "Y": the connection manager window stays hidden on this host (it still runs).
+pub const OPTION_HIDE_CM_WINDOW: &str = "hide-cm-window";
 
 /// A set option is `Y`, as everywhere else in RustDesk. Anything else, empty included, is off.
 pub fn option_is_yes(value: &str) -> bool {
