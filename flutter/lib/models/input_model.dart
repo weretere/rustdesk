@@ -20,7 +20,6 @@ import '../../models/state_model.dart';
 import '../common/widgets/keyboard_shortcuts/shortcut_utils.dart';
 import 'input_modifier_utils.dart';
 import 'local_flutter_shortcuts.dart';
-import '../common/widgets/keyboard_shortcuts/shortcut_constants.dart';
 import 'relative_mouse_model.dart';
 import '../common.dart';
 import '../consts.dart';
@@ -498,40 +497,14 @@ class InputModel {
   // active.
   bool keyboardReleasedByCtrlAlt = false;
 
-  // The Enter whose press toggled fullscreen while the keyboard was released, so its release
-  // is not passed to Windows either.
-  PhysicalKeyboardKey? _releasedFullscreenKey;
-
   // While a lone Ctrl+Alt has given the keyboard back to Windows, keys typed into this window
-  // are local, as in VMware. Ctrl+Alt+Enter toggles fullscreen. Other keys go to Windows'
-  // default handling (Alt+F4 closes the window, Alt+Space opens its system menu); Win+arrow
-  // shortcuts are the shell's and never depend on this. A modifier on its own stays handled,
-  // so a lone Alt does not leave the window in menu mode. Nothing here reaches the remote:
-  // with the rdev input source only the grab loop sends keys.
+  // are local, as in VMware: they go to Windows' default handling (Alt+F4 closes the window,
+  // Alt+Space opens its system menu). Win+arrow shortcuts are the shell's (or PowerToys') and
+  // never reach this. Ctrl+Alt+Enter is matched by the remote page for the whole window. A
+  // modifier on its own stays handled, so a lone Alt does not leave the window in menu mode.
+  // Nothing here reaches the remote: with the rdev input source only the grab loop sends keys.
   KeyEventResult _handleKeyWhileReleasedByCtrlAlt(KeyEvent e) {
     final key = e.physicalKey;
-    if (e is KeyUpEvent && key == _releasedFullscreenKey) {
-      _releasedFullscreenKey = null;
-      return KeyEventResult.handled;
-    }
-    final isEnter = key == PhysicalKeyboardKey.enter ||
-        key == PhysicalKeyboardKey.numpadEnter;
-    final hw = HardwareKeyboard.instance;
-    if (isEnter && e is! KeyUpEvent) {
-      if (key == _releasedFullscreenKey) return KeyEventResult.handled;
-      if (e is KeyDownEvent &&
-          hw.isControlPressed &&
-          hw.isAltPressed &&
-          !hw.isShiftPressed &&
-          !hw.isMetaPressed) {
-        _releasedFullscreenKey = key;
-        final ffi = parent.target;
-        if (ffi != null && !ffi.closed) {
-          ffi.shortcutModel.onTriggered(kShortcutActionToggleFullscreen);
-        }
-        return KeyEventResult.handled;
-      }
-    }
     final isModifier = key == PhysicalKeyboardKey.controlLeft ||
         key == PhysicalKeyboardKey.controlRight ||
         key == PhysicalKeyboardKey.altLeft ||

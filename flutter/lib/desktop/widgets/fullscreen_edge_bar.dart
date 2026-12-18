@@ -46,6 +46,18 @@ class FullscreenEdgeBarController {
 
   static const Duration kHideDelay = Duration(milliseconds: 300);
 
+  DateTime? _usedAt;
+
+  /// A bar button (or Ctrl+Alt+Enter) was just used. Minimize, Exit Fullscreen and Close move
+  /// the window, or the bar, out from under a still pointer, which then lands on the remote
+  /// image; the remote page does not count that as the pointer entering the remote, so the bar
+  /// never takes the keyboard back after a lone Ctrl+Alt released it.
+  bool get justUsed =>
+      _usedAt != null &&
+      DateTime.now().difference(_usedAt!) < const Duration(milliseconds: 1500);
+
+  void markUsed() => _usedAt = DateTime.now();
+
   Timer? _showTimer;
   Timer? _hideTimer;
   bool _overBar = false;
@@ -219,16 +231,19 @@ class _FullscreenEdgeBarState extends State<FullscreenEdgeBar> {
   }
 
   void _minimize() {
+    _c.markUsed();
     _c.hide(suppress: const Duration(milliseconds: 800));
     _window.minimize();
   }
 
   void _exitFullscreen() {
+    _c.markUsed();
     _c.hide(suppress: const Duration(milliseconds: 800));
     stateGlobal.setFullscreen(false);
   }
 
   void _close() {
+    _c.markUsed();
     _c.hide(suppress: const Duration(milliseconds: 800));
     // The same path as Alt+F4 and the taskbar: the window's close handler closes the
     // session, with the usual confirmations.

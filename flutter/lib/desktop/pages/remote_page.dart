@@ -160,6 +160,9 @@ class _RemotePageState extends State<RemotePage>
           widget.tabController?.state.listen(_onMacOSTabStateChanged);
     }
     Get.put<FFI>(_ffi, tag: widget.id);
+    if (isWindows) {
+      HardwareKeyboard.instance.addHandler(_onWindowKeyForFullscreen);
+    }
     _ffi.imageModel.addCallbackOnFirstImage((String peerId) {
       _ffi.canvasModel.activateLocalCursor();
       showKBLayoutTypeChooserIfNeeded(
@@ -309,6 +312,77 @@ class _RemotePageState extends State<RemotePage>
     } else if (released) {
       _ffi.inputModel.enterOrLeave(true);
     }
+  }
+
+  // VMware's Ctrl+Alt+Enter toggles fullscreen whenever this window has the keyboard. While
+  // the grab loop holds the keyboard the chord never reaches Flutter and is matched there
+  // (shortcuts.rs). Otherwise, after a lone Ctrl+Alt released it or while the image does not
+  // have focus, the keys come to this window and are matched here, whatever has focus in it.
+  // Only with the rdev input source (Flutter's own source sends keys through the Rust matcher)
+  // and only on the selected tab, so a window toggles once.
+  PhysicalKeyboardKey? _fullscreenChordKey;
+
+  bool _onWindowKeyForFullscreen(KeyEvent e) {
+    final key = e.physicalKey;
+    if (key != PhysicalKeyboardKey.enter &&
+        key != PhysicalKeyboardKey.numpadEnter) {
+      return false;
+    }
+    if (e is KeyUpEvent) {
+      if (_fullscreenChordKey != key) return false;
+      _fullscreenChordKey = null;
+      return true;
+    }
+    if (_fullscreenChordKey == key) return true;
+    if (e is! KeyDownEvent || isInputSourceFlutter || !_isSelectedTab) {
+      return false;
+    }
+    final hw = HardwareKeyboard.instance;
+    if (!hw.isControlPressed ||
+        !hw.isAltPressed ||
+        hw.isShiftPressed ||
+        hw.isMetaPressed) {
+      return false;
+    }
+    if (bind
+            .mainGetLocalOption(key: 'vmware-grab-release')
+            .trim()
+            .toLowerCase() ==
+        'n') {
+      return false;
+    }
+    _fullscreenChordKey = key;
+    // The window changes size under a still pointer; that is not the pointer entering the
+    // remote, so a released keyboard stays released.
+    widget.toolbarState.edgeBar.markUsed();
+    stateGlobal.setFullscreen(!stateGlobal.fullscreen.value);
+    return true;
+  }
+
+  // A fullscreen window that Windows moves to another monitor (Win+arrows, PowerToys
+  // FancyZones) keeps its old size and hangs off the new monitor. Fit it to the monitor it is
+  // now on, once it has stopped moving.
+  Timer? _fullscreenRefitTimer;
+  Rect? _fullscreenRefitFrame;
+
+  void _refitFullscreenAfterMove() {
+    if (!isWindows) return;
+    _fullscreenRefitTimer?.cancel();
+    if (stateGlobal.fullscreen.isFalse) {
+      _fullscreenRefitFrame = null;
+      return;
+    }
+    _fullscreenRefitTimer = Timer(const Duration(milliseconds: 300), () async {
+      if (!mounted || stateGlobal.fullscreen.isFalse || !_isSelectedTab) return;
+      final wc = WindowController.fromWindowId(stateGlobal.windowId);
+      if (await wc.isMinimized() || await wc.isHidden()) return;
+      final frame = await wc.getFrame();
+      if (frame == _fullscreenRefitFrame || stateGlobal.fullscreen.isFalse) {
+        return;
+      }
+      await wc.setFullscreen(true);
+      _fullscreenRefitFrame = await wc.getFrame();
+    });
   }
 
   bool get _isMacOSKeyboardContextActive {
@@ -612,6 +686,7 @@ class _RemotePageState extends State<RemotePage>
     super.onWindowMove();
     // Update pointer lock center when window is moved
     _updatePointerLockCenterIfNeeded();
+    _refitFullscreenAfterMove();
   }
 
   /// Update pointer lock center with debouncing to avoid excessive updates
@@ -689,6 +764,10 @@ class _RemotePageState extends State<RemotePage>
 
     _pointerLockCenterDebounceTimer?.cancel();
     _pointerLockCenterDebounceTimer = null;
+    if (isWindows) {
+      HardwareKeyboard.instance.removeHandler(_onWindowKeyForFullscreen);
+    }
+    _fullscreenRefitTimer?.cancel();
     _waylandKeyboardModeWorker?.dispose();
     // Clear callback reference to prevent memory leaks and stale references
     _ffi.inputModel.onRelativeMouseModeDisabled = null;
@@ -898,8 +977,13 @@ class _RemotePageState extends State<RemotePage>
       // Blur unfocuses this node and nothing restores it, so the keyboard stayed
       // dead until a click. Focus only while the window is really active, or a
       // background window would grab system keys. onFocusChange does enterOrLeave.
-      // Re-entering also takes the keyboard back after a lone Ctrl+Alt released it.
-      _windowsGrabKeyboardFromPointer();
+      // Re-entering also takes the keyboard back after a lone Ctrl+Alt released it,
+      // but not when a fullscreen bar button or Ctrl+Alt+Enter just moved the window or
+      // the bar out from under a still pointer: that is not the pointer entering the remote.
+      if (!(_ffi.inputModel.keyboardReleasedByCtrlAlt &&
+          widget.toolbarState.edgeBar.justUsed)) {
+        _windowsGrabKeyboardFromPointer();
+      }
     } else {
       if (!_rawKeyFocusNode.hasFocus) {
         _rawKeyFocusNode.requestFocus();
