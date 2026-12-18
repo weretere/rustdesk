@@ -319,7 +319,8 @@ pub fn current() -> Arc<Bindings> {
 /// session state the user cannot see.
 pub fn match_event(event: &rdev::Event) -> Option<String> {
     let bindings = current();
-    if !bindings.enabled || bindings.pass_through {
+    let builtin = vmware_chords_enabled();
+    if bindings.pass_through || (!bindings.enabled && !builtin) {
         return None;
     }
     // Note: `match_normalized` re-checks both flags below — this short-circuit
@@ -329,7 +330,11 @@ pub fn match_event(event: &rdev::Event) -> Option<String> {
     let (alt, ctrl, shift, command) =
         crate::keyboard::client::get_modifiers_state(false, false, false, false);
     let mods = normalize_modifiers(alt, ctrl, shift, command);
-    let action = match_normalized(&key_name, &mods, &bindings)?;
+    // A user binding wins; otherwise the built-in VMware chord, if it is on.
+    let action = match match_normalized(&key_name, &mods, &bindings) {
+        Some(action) => action,
+        None => vmware_builtin_action(builtin, &key_name, alt, ctrl, shift, command)?,
+    };
     // AltGraph is text input, not the ordinary Alt recorded in a shortcut.
     // Keep the shared modifier snapshot unchanged for remote key encoding.
     #[cfg(target_os = "windows")]
@@ -351,6 +356,47 @@ pub fn match_event(event: &rdev::Event) -> Option<String> {
         }
     }
     Some(action.to_owned())
+}
+
+/// `vmware-grab-release` (Windows): VMware's Ctrl+Alt+Enter toggles fullscreen, built in, so it
+/// works with the keyboard shortcut feature off. It is matched like a user binding, so the
+/// chord is consumed and never reaches the remote. A user binding of the same chord wins, and
+/// pass-through suspends this one too. `vmware-grab-release` = "N" turns it off.
+#[cfg(all(feature = "flutter", target_os = "windows"))]
+fn vmware_chords_enabled() -> bool {
+    super::vmware_grab::option_enabled(&crate::get_local_option(
+        super::vmware_grab::OPTION_VMWARE_GRAB_RELEASE,
+    ))
+}
+
+#[cfg(not(all(feature = "flutter", target_os = "windows")))]
+fn vmware_chords_enabled() -> bool {
+    false
+}
+
+#[cfg(all(feature = "flutter", target_os = "windows"))]
+fn vmware_builtin_action(
+    enabled: bool,
+    key: &str,
+    alt: bool,
+    ctrl: bool,
+    shift: bool,
+    win: bool,
+) -> Option<&'static str> {
+    (enabled && super::vmware_grab::is_fullscreen_chord(key, alt, ctrl, shift, win))
+        .then_some(action_id::TOGGLE_FULLSCREEN)
+}
+
+#[cfg(not(all(feature = "flutter", target_os = "windows")))]
+fn vmware_builtin_action(
+    _enabled: bool,
+    _key: &str,
+    _alt: bool,
+    _ctrl: bool,
+    _shift: bool,
+    _win: bool,
+) -> Option<&'static str> {
+    None
 }
 
 #[cfg(feature = "flutter")]

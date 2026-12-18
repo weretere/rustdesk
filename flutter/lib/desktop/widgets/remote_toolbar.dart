@@ -22,6 +22,8 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../common/shared_state.dart';
 import './popup_menu.dart';
+import './fullscreen_edge_bar.dart';
+import './tabbar_widget.dart' show DesktopTab;
 import './kb_layout_type_chooser.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 import 'package:flutter_hbb/common/widgets/custom_scale_base.dart';
@@ -245,6 +247,10 @@ class ToolbarState {
 
   RxBool collapse = false.obs;
   RxBool hide = false.obs;
+
+  /// The VMware-style top-edge bar shown in fullscreen while the toolbar is hidden.
+  late final FullscreenEdgeBarController edgeBar =
+      FullscreenEdgeBarController(() => hide.value);
 
   // Track initialization state to prevent flickering
   final RxBool initialized = false.obs;
@@ -690,9 +696,13 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
           !_dockingOptionsInitialized.value) {
         return const SizedBox.shrink();
       }
-      // If toolbar is hidden, return empty widget
+      // If toolbar is hidden, nothing shows; in fullscreen the top edge brings down a bar
+      // with minimize, exit fullscreen and close, as VMware's fullscreen toolbar does.
       if (hide.value) {
-        return const SizedBox.shrink();
+        return FullscreenEdgeBar(
+          controller: widget.state.edgeBar,
+          label: DesktopTab.tablabelGetter(widget.id).value,
+        );
       }
       final edge = _edge.value;
       final isHorizontal = _isHorizontalEdge(edge);

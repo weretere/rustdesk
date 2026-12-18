@@ -107,6 +107,13 @@ impl CtrlAltTap {
     }
 }
 
+/// VMware's Ctrl+Alt+Enter, which toggles fullscreen locally. `key` is the shortcut matcher's
+/// key name ("enter" for either Enter key). Either Ctrl and either Alt count; Shift or Win
+/// make it another chord, which goes to the remote as usual.
+pub fn is_fullscreen_chord(key: &str, alt: bool, ctrl: bool, shift: bool, win: bool) -> bool {
+    key == "enter" && ctrl && alt && !shift && !win
+}
+
 #[cfg(test)]
 mod tests {
     use super::TapKey::*;
@@ -118,6 +125,16 @@ mod tests {
             .iter()
             .map(|&(k, p)| tap.on_key(k, p, grabbed))
             .collect()
+    }
+
+    #[test]
+    fn fullscreen_chord_is_exactly_ctrl_alt_enter() {
+        assert!(is_fullscreen_chord("enter", true, true, false, false));
+        assert!(!is_fullscreen_chord("enter", true, false, false, false));
+        assert!(!is_fullscreen_chord("enter", false, true, false, false));
+        assert!(!is_fullscreen_chord("enter", true, true, true, false));
+        assert!(!is_fullscreen_chord("enter", true, true, false, true));
+        assert!(!is_fullscreen_chord("delete", true, true, false, false));
     }
 
     #[test]

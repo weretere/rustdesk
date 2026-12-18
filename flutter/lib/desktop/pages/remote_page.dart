@@ -21,6 +21,7 @@ import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
+import '../widgets/fullscreen_edge_bar.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
 import 'macos_full_screen_focus_recovery.dart';
@@ -747,8 +748,15 @@ class _RemotePageState extends State<RemotePage>
           setRemoteState: setState,
         );
 
+    // Reports the pointer to the fullscreen top-edge bar without consuming anything.
+    edgeTracker(Widget child) => FullscreenEdgeTracker(
+          controller: widget.toolbarState.edgeBar,
+          blocked: () => _ffi.inputModel.relativeMouseMode.value,
+          child: child,
+        );
+
     bodyWidget() {
-      return Stack(
+      return edgeTracker(Stack(
         children: [
           Container(
               color: kColorCanvas,
@@ -817,7 +825,7 @@ class _RemotePageState extends State<RemotePage>
             ],
           ),
         ],
-      );
+      ));
     }
 
     return Scaffold(
