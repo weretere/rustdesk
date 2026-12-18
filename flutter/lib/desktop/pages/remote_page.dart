@@ -686,6 +686,13 @@ class _RemotePageState extends State<RemotePage>
     super.onWindowMove();
     // Update pointer lock center when window is moved
     _updatePointerLockCenterIfNeeded();
+  }
+
+  // WM_MOVE: any move, including one made by Windows or another program. (onWindowMove is
+  // WM_MOVING, a user drag, which a fullscreen window never gets.)
+  @override
+  void onWindowMoved() {
+    super.onWindowMoved();
     _refitFullscreenAfterMove();
   }
 
