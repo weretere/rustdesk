@@ -339,9 +339,9 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: 27d0a46fcff13153b46e0777fe92ff03a5834286
-      resolved-ref: 27d0a46fcff13153b46e0777fe92ff03a5834286
-      url: "https://github.com/rustdesk-org/rustdesk_desktop_multi_window"
+      ref: a2fca01d278f0645bfebbde1bb2b3608e3dbfafb
+      resolved-ref: a2fca01d278f0645bfebbde1bb2b3608e3dbfafb
+      url: "https://github.com/weretere/rustdesk_desktop_multi_window"
     source: git
     version: "0.1.0"
   device_info_plus:

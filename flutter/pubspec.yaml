@@ -57,8 +57,8 @@ dependencies:
       ref: cf4aef0512092fad9344a27ffe1c47ad83269dfc
   desktop_multi_window:
     git:
-      url: https://github.com/rustdesk-org/rustdesk_desktop_multi_window
-      ref: 27d0a46fcff13153b46e0777fe92ff03a5834286
+      url: https://github.com/weretere/rustdesk_desktop_multi_window
+      ref: a2fca01d278f0645bfebbde1bb2b3608e3dbfafb
   freezed_annotation: ^2.0.3
   flutter_custom_cursor:
     git:
